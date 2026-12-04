@@ -10,6 +10,7 @@
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "triton/Analysis/Utility.h"
+#include "llvm/ADT/StringSet.h"
 
 namespace mlir {
 namespace triton {
@@ -58,21 +59,31 @@ std::string stringifyISAExtMask(unsigned mask) {
   return res.empty() ? "None" : res.substr(0, res.size() - 1);
 }
 
+// Accepts "+feat,-feat" strings as well as bare feature names.
 unsigned parseCPUFeatures(const std::string &cpuFeatures) {
+  SmallVector<StringRef> features;
+  StringRef(cpuFeatures).split(features, ',');
+  llvm::StringSet<> enabled;
+  for (StringRef feature : features)
+    if (!feature.consume_front("-")) {
+      feature.consume_front("+");
+      enabled.insert(feature);
+    }
+
   unsigned mask = 0;
-  if (cpuFeatures.find("avxneconvert") != std::string::npos)
+  if (enabled.contains("avxneconvert"))
     mask |= AVX_NE_CONVERT;
-  if (cpuFeatures.find("avxvnniint8") != std::string::npos)
+  if (enabled.contains("avxvnniint8"))
     mask |= AVX_VNNI_INT8;
-  if (cpuFeatures.find("avx512bf16") != std::string::npos)
+  if (enabled.contains("avx512bf16"))
     mask |= AVX512_BF16;
-  if (cpuFeatures.find("avx10.2") != std::string::npos)
+  if (enabled.contains("avx10.2"))
     mask |= AVX10_2;
-  if (cpuFeatures.find("amx-bf16") != std::string::npos)
+  if (enabled.contains("amx-bf16"))
     mask |= AMX_BF16;
-  if (cpuFeatures.find("amx-int8") != std::string::npos)
+  if (enabled.contains("amx-int8"))
     mask |= AMX_INT8;
-  if (cpuFeatures.find("amx-fp8") != std::string::npos)
+  if (enabled.contains("amx-fp8"))
     mask |= AMX_FP8;
   return mask;
 }

@@ -16,10 +16,11 @@ def test_cpu_features(device):
     from triton.backends.cpu.compiler import CPUBackend
 
     features = cpu.llvm.get_cpu_features()
-    print(f"CPU features: {sorted(features)}")
-    print(f"Arm FEAT_BF16 supported: {'bf16' in features}")
-    assert isinstance(features, set)
-    assert all(isinstance(feature, str) for feature in features)
+    enabled = sorted(feature for feature, on in features.items() if on)
+    print(f"CPU features: {enabled}")
+    print(f"Arm FEAT_BF16 supported: {features.get('bf16', False)}")
+    assert isinstance(features, dict)
+    assert all(isinstance(feature, str) and isinstance(on, bool) for feature, on in features.items())
 
     arch = cpu.llvm.get_cpu_triple().split("-")[0]
     if arch in ("aarch64", "arm64"):
@@ -28,4 +29,4 @@ def test_cpu_features(device):
         if platform.system() == "Darwin":
             native = subprocess.run(["sysctl", "-n", "hw.optional.arm.FEAT_BF16"], capture_output=True, text=True)
             if native.returncode == 0 and native.stdout.strip() == "1":
-                assert "bf16" in features
+                assert features.get("bf16", False)

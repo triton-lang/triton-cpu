@@ -27,13 +27,14 @@
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
 
 #include <nanobind/nanobind.h>
-#include <nanobind/stl/set.h>
+#include <nanobind/stl/map.h>
 #include <nanobind/stl/string.h>
 
+#include <algorithm>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -101,35 +102,38 @@ bool osSupportsBF16() {
 
 // Share Arm feature fallbacks between the Python backend and LLVM target
 // machines. LLVM may omit BF16 even when the operating system reports it.
-std::set<std::string> getCPUFeatures() {
-  auto features = llvm::sys::getHostCPUFeatures();
-
-  std::set<std::string> result;
-  for (const auto &feature : features)
-    if (feature.second)
-      result.insert(feature.first().str());
+// Missing features are kept as false so callers can disable them instead of
+// inheriting the defaults of the CPU name.
+std::map<std::string, bool> getCPUFeatures() {
+  std::map<std::string, bool> result;
+  for (const auto &feature : llvm::sys::getHostCPUFeatures())
+    result[feature.first().str()] = feature.second;
 
   if (isAArch64()) {
     // Apply this before BF16 so an empty LLVM result still gets mandatory NEON.
-    if (result.empty())
-      result.insert("neon");
+    if (std::none_of(result.begin(), result.end(),
+                     [](const auto &feature) { return feature.second; }))
+      result["neon"] = true;
     // Only query the OS when LLVM has not already reported BF16.
-    if (!result.count("bf16") && arm::osSupportsBF16())
-      result.insert("bf16");
+    auto bf16 = result.find("bf16");
+    if ((bf16 == result.end() || !bf16->second) && arm::osSupportsBF16())
+      result["bf16"] = true;
   }
 
   return result;
 }
 
-// Build a comma-separated feature string (e.g. "+sve,+sve2,+neon") suitable
+// Build a comma-separated feature string (e.g. "+sve,+neon,-avx512f") suitable
 // for passing to TargetMachine::createTargetMachine, derived from
-// getCPUFeatures() so both share the same NEON fallback logic.
+// getCPUFeatures() so both share the same information. Missing host features
+// are disabled as clang -march=native does, so the defaults of the CPU name
+// (e.g. AVX-512 on a Zen 4 VM that hides it) do not leak in.
 static std::string getCPUFeaturesString() {
   std::string result;
-  for (const auto &feature : getCPUFeatures()) {
+  for (const auto &[feature, enabled] : getCPUFeatures()) {
     if (!result.empty())
       result += ",";
-    result += "+";
+    result += enabled ? "+" : "-";
     result += feature;
   }
   return result;
