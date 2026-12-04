@@ -119,7 +119,7 @@ def test_cpu_triple_matches_compiled_target(device):
 def test_x86_codegen_respects_missing_avx512(device):
     if device != "cpu" or not is_x86():
         pytest.skip("x86 codegen test requires --device cpu on x86_64.")
-    if "avx512f" in cpu.llvm.get_cpu_features():
+    if cpu.llvm.get_cpu_features().get("avx512f", False):
         pytest.skip("The host supports AVX-512.")
 
     @triton.jit

@@ -30,7 +30,7 @@ def has_sve():
     if not is_cpu():
         return False
     cpu_features = cpu.llvm.get_cpu_features()
-    return "sve" in cpu_features
+    return cpu_features.get("sve", False)
 
 
 @triton.jit
