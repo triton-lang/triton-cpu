@@ -113,3 +113,25 @@ def test_cpu_triple_matches_compiled_target(device):
     expected_arch = arch_aliases.get(machine, machine)
     reported_arch = triple.split("-")[0]
     assert arch_aliases.get(reported_arch, reported_arch) == expected_arch
+
+
+@pytest.mark.cpu
+def test_x86_codegen_respects_missing_avx512(device):
+    if device != "cpu" or not is_x86():
+        pytest.skip("x86 codegen test requires --device cpu on x86_64.")
+    if "avx512f" in cpu.llvm.get_cpu_features():
+        pytest.skip("The host supports AVX-512.")
+
+    @triton.jit
+    def kernel(src, dst, BLOCK: tl.constexpr):
+        offsets = tl.arange(0, BLOCK)
+        tl.store(dst + offsets, tl.load(src + offsets) * 2)
+
+    src = torch.arange(1024, dtype=torch.float32, device=device)
+    dst = torch.empty_like(src)
+    # Check the assembly before running it: a zmm instruction would kill the
+    # test process with SIGILL instead of failing the test.
+    compiled = kernel.warmup(src, dst, BLOCK=1024, grid=(1, ))
+    assert "zmm" not in compiled.asm["asm"]
+    kernel[(1, )](src, dst, BLOCK=1024)
+    torch.testing.assert_close(dst, src * 2)

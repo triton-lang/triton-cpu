@@ -123,15 +123,23 @@ std::set<std::string> getCPUFeatures() {
 
 // Build a comma-separated feature string (e.g. "+sve,+sve2,+neon") suitable
 // for passing to TargetMachine::createTargetMachine, derived from
-// getCPUFeatures() so both share the same NEON fallback logic.
+// getCPUFeatures() so both share the same NEON fallback logic. Missing host
+// features are disabled as clang -march=native does, so the defaults of the
+// CPU name (e.g. AVX-512 on a Zen 4 VM that hides it) do not leak in.
 static std::string getCPUFeaturesString() {
+  std::set<std::string> enabled = getCPUFeatures();
   std::string result;
-  for (const auto &feature : getCPUFeatures()) {
+  auto append = [&](char sign, llvm::StringRef feature) {
     if (!result.empty())
       result += ",";
-    result += "+";
+    result += sign;
     result += feature;
-  }
+  };
+  for (const auto &feature : enabled)
+    append('+', feature);
+  for (const auto &feature : llvm::sys::getHostCPUFeatures())
+    if (!feature.second && !enabled.count(feature.first().str()))
+      append('-', feature.first());
   return result;
 }
 
