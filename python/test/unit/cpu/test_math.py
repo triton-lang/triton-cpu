@@ -185,7 +185,7 @@ def round_half_away_from_zero(x):
 
 
 @pytest.mark.parametrize("test_scalar", [False, True])
-@pytest.mark.parametrize("dtype_str", ["float16", "bfloat16", "float32", "float64"])
+@pytest.mark.parametrize("dtype_str", float_dtypes)
 @pytest.mark.parametrize("math_fn, intrinsic, ref_fn", [
     ("rint", "llvm.roundeven", torch.round),
     ("nearbyint", "llvm.roundeven", torch.round),
@@ -237,7 +237,7 @@ def test_libdevice_native_float_fn(math_fn, intrinsic, ref_fn, dtype_str, test_s
     assert "Sleef_" not in meta.asm["llir"]
 
 
-@pytest.mark.parametrize("dtype_str", ["float16", "bfloat16", "float32", "float64"])
+@pytest.mark.parametrize("dtype_str", float_dtypes)
 def test_libdevice_copysign_literal(dtype_str, device):
     if not is_cpu():
         pytest.skip("This test is CPU-specific")
@@ -327,17 +327,18 @@ def test_libdevice_float_predicate(math_fn, dtype_str, ref_fn, test_scalar, devi
             assert torch.equal(res, ref)
 
 
-def test_libdevice_rejects_fp8(device):
+@pytest.mark.parametrize("dtype", [tl.float16, tl.bfloat16, tl.float8e5])
+def test_libdevice_rejects_unsupported_float(dtype, device):
     if not is_cpu():
         pytest.skip("This test is CPU-specific")
 
     @triton.jit
-    def kernel(src, dst):
-        tl.store(dst, libdevice.rint(tl.load(src).to(tl.float8e5)).to(tl.float32))
+    def kernel(src, dst, DTYPE: tl.constexpr):
+        tl.store(dst, libdevice.rint(tl.load(src).to(DTYPE)).to(tl.float32))
 
     src = torch.ones(1, device=device)
-    with pytest.raises(triton.CompilationError, match="rint expects fp16, bf16, fp32 or fp64"):
-        kernel[(1, )](src, torch.empty_like(src))
+    with pytest.raises(triton.CompilationError, match="rint expects fp32 or fp64"):
+        kernel[(1, )](src, torch.empty_like(src), DTYPE=dtype)
 
 
 @pytest.mark.parametrize("dtype_str", ["float16", "bfloat16", "float32", "float64"])

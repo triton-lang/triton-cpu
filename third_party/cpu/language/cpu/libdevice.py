@@ -159,8 +159,8 @@ def fmod(arg0, arg1, _semantic=None):
 
 def _check_floating(name, *args):
     for arg in args:
-        if arg.dtype not in (tl.float16, tl.bfloat16, tl.float32, tl.float64):
-            raise ValueError(f"{name} expects fp16, bf16, fp32 or fp64, got {arg.dtype}")
+        if arg.dtype not in (tl.float32, tl.float64):
+            raise ValueError(f"{name} expects fp32 or fp64, got {arg.dtype}")
 
 
 def _check_int32_or_int64(name, arg):
