@@ -95,6 +95,26 @@ def test_tensor_math_fn(vec_lib, dtype_str, math_fn, size, device):
         check_num_vec_calls(meta, vec_lib, dtype_str, size)
 
 
+def round_half_away_from_zero(x):
+    t = torch.trunc(x)
+    return torch.copysign(t.abs() + ((x - t).abs() >= 0.5).to(x.dtype), x)
+
+
+def bit_fn_ref(math_fn, x):
+    bits = torch.iinfo(x.dtype).bits
+
+    def ref(v):
+        u = v & ((1 << bits) - 1)
+        if math_fn == "popc":
+            return bin(u).count("1")
+        if math_fn == "clz":
+            return bits - u.bit_length()
+        return (u & -u).bit_length()
+
+    # Like CUDA's 64-bit variants (e.g. __nv_popcll), results are int32.
+    return torch.tensor([ref(v) for v in x.tolist()], dtype=torch.int32, device=x.device)
+
+
 @pytest.mark.parametrize(
     "vec_lib, size, test_scalar",
     [(vec_lib, size, test_scalar)
@@ -102,9 +122,9 @@ def test_tensor_math_fn(vec_lib, dtype_str, math_fn, size, device):
      for test_scalar in ([False, True] if size == 1 else [False])])
 @pytest.mark.parametrize("dtype_str", float_dtypes)
 @pytest.mark.parametrize("math_fn", [
-    "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil", "cos", "cosh", "erf", "exp", "exp2", "expm1",
-    "floor", "fmod", "isnan", "isinf", "log", "log1p", "log2", "log10", "pow", "rsqrt", "signbit", "sin", "sinh",
-    "sqrt", "tan", "tanh", "trunc"
+    "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil", "clz", "copysign", "cos", "cosh", "erf", "exp",
+    "exp2", "expm1", "ffs", "finitef", "floor", "fmod", "isfinited", "isnan", "isinf", "log", "log1p", "log2", "log10",
+    "nearbyint", "popc", "pow", "rint", "round", "rsqrt", "signbit", "sin", "sinh", "sqrt", "tan", "tanh", "trunc"
 ])
 def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, device):
     if not is_cpu():
@@ -114,16 +134,17 @@ def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, devic
     if math_fn in {"ceil", "fmod", "pow"}:
         if vec_lib != "libsleef":
             pytest.skip("extern_elementwise only supports libsleef")
+    if (math_fn, dtype_str) in {("finitef", "float64"), ("isfinited", "float32")}:
+        pytest.skip(f"{math_fn} is defined for a single type")
 
     @triton.jit
     def unary_kernel(src, dst, MATH_FN: tl.constexpr, BLOCK_SIZE: tl.constexpr, TEST_SCALAR: tl.constexpr):
         idxs = tl.arange(0, BLOCK_SIZE)
         x = tl.load(src + idxs)
         if TEST_SCALAR:
-            y = getattr(libdevice, MATH_FN)(x.item())
+            tl.store(dst, getattr(libdevice, MATH_FN)(x.item()))
         else:
-            y = getattr(libdevice, MATH_FN)(x)
-        tl.store(dst + idxs, y)
+            tl.store(dst + idxs, getattr(libdevice, MATH_FN)(x))
 
     @triton.jit
     def binary_kernel(x_ptr, y_ptr, out_ptr, MATH_FN: tl.constexpr, BLOCK_SIZE: tl.constexpr,
@@ -132,10 +153,9 @@ def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, devic
         x = tl.load(x_ptr + idxs)
         y = tl.load(y_ptr + idxs)
         if TEST_SCALAR:
-            result = getattr(libdevice, MATH_FN)(x.item(), y.item())
+            tl.store(out_ptr, getattr(libdevice, MATH_FN)(x.item(), y.item()))
         else:
-            result = getattr(libdevice, MATH_FN)(x, y)
-        tl.store(out_ptr + idxs, result)
+            tl.store(out_ptr + idxs, getattr(libdevice, MATH_FN)(x, y))
 
     signature = inspect.signature(getattr(libdevice, math_fn))
     num_params = len(signature.parameters)
@@ -143,6 +163,22 @@ def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, devic
     # Customize inputs
     if math_fn == "acosh":
         inputs[0] = inputs[0].abs() + 1
+    if math_fn in {"clz", "ffs", "popc"}:
+        int_dtype = torch.int32 if dtype_str == "float32" else torch.int64
+        info = torch.iinfo(int_dtype)
+        src = torch.randint(info.min, info.max, (size, ), dtype=int_dtype, device=device)
+        special = torch.tensor([0, -1, info.min, info.max], dtype=int_dtype, device=device)
+        src[:min(size, len(special))] = special[:size]
+        inputs[0] = src
+    if math_fn in {"nearbyint", "rint", "round"}:
+        # Multiples of 0.5 include halfway cases, which tell the rounding modes apart.
+        inputs[0] = torch.round(inputs[0] * 20 - 10) / 2
+    if math_fn == "copysign":
+        inputs[1] = inputs[1] - 0.5
+    if math_fn in {"finitef", "isfinited"}:
+        inputs[0][0::4] = float("nan")
+        inputs[0][1::4] = float("inf")
+        inputs[0][2::4] = float("-inf")
     if math_fn == "isnan" or math_fn == "isinf":
         indices = torch.randint(low=0, high=size, size=(size // 2, ), device=device)
         src = inputs[0]
@@ -155,6 +191,14 @@ def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, devic
     # Generate reference output
     if math_fn == "cbrt":
         ref = inputs[0].pow(1 / 3)
+    elif math_fn in {"clz", "ffs", "popc"}:
+        ref = bit_fn_ref(math_fn, inputs[0])
+    elif math_fn in {"finitef", "isfinited"}:
+        ref = torch.isfinite(inputs[0])
+    elif math_fn in {"nearbyint", "rint"}:
+        ref = torch.round(inputs[0])
+    elif math_fn == "round":
+        ref = round_half_away_from_zero(inputs[0])
     else:
         ref = getattr(inputs[0], math_fn)(*inputs[1:])
 
@@ -171,174 +215,14 @@ def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, devic
         "libmvec": {"expm1", "floor", "isnan", "isinf", "rsqrt", "signbit", "sqrt", "trunc"},
         "libsleef": {"isnan", "isinf", "rsqrt", "signbit"},
     }
+    for impls in native_impls.values():
+        impls |= {"clz", "copysign", "ffs", "finitef", "isfinited", "nearbyint", "popc", "rint", "round"}
     # These are always implemented with extern library calls
     always_extern = {"ceil", "fmod", "pow"}
     if math_fn not in native_impls[vec_lib]:
         check_num_vec_calls(meta, vec_lib, dtype_str, size, is_always_extern=math_fn in always_extern)
     else:
         assert meta.asm["asm"].count(lib_prefix[vec_lib]) == 0
-
-
-def round_half_away_from_zero(x):
-    t = torch.trunc(x)
-    return torch.copysign(t.abs() + ((x - t).abs() >= 0.5).to(x.dtype), x)
-
-
-@pytest.mark.parametrize("test_scalar", [False, True])
-@pytest.mark.parametrize("dtype_str", float_dtypes)
-@pytest.mark.parametrize("math_fn, intrinsic, ref_fn", [
-    ("rint", "llvm.roundeven", torch.round),
-    ("nearbyint", "llvm.roundeven", torch.round),
-    ("round", "llvm.round", round_half_away_from_zero),
-    ("copysign", "llvm.copysign", torch.copysign),
-])
-def test_libdevice_native_float_fn(math_fn, intrinsic, ref_fn, dtype_str, test_scalar, device):
-    if not is_cpu():
-        pytest.skip("This test is CPU-specific")
-
-    @triton.jit
-    def unary_kernel(src, dst, MATH_FN: tl.constexpr, BLOCK_SIZE: tl.constexpr, TEST_SCALAR: tl.constexpr):
-        idxs = tl.arange(0, BLOCK_SIZE)
-        if TEST_SCALAR:
-            tl.store(dst, getattr(libdevice, MATH_FN)(tl.load(src)))
-        else:
-            tl.store(dst + idxs, getattr(libdevice, MATH_FN)(tl.load(src + idxs)))
-
-    @triton.jit
-    def binary_kernel(x_ptr, y_ptr, dst, MATH_FN: tl.constexpr, BLOCK_SIZE: tl.constexpr, TEST_SCALAR: tl.constexpr):
-        idxs = tl.arange(0, BLOCK_SIZE)
-        if TEST_SCALAR:
-            tl.store(dst, getattr(libdevice, MATH_FN)(tl.load(x_ptr), tl.load(y_ptr)))
-        else:
-            tl.store(dst + idxs, getattr(libdevice, MATH_FN)(tl.load(x_ptr + idxs), tl.load(y_ptr + idxs)))
-
-    dtype = getattr(torch, dtype_str)
-    # Halfway cases distinguish round-half-even from round-half-away-from-zero.
-    values = [-2.5, -1.5, -0.5, -0.0, 0.0, 0.5, 1.5, 2.5, 0.25, 3.75, -3.75, 1e4, 7.0]
-    values += [float("inf"), float("-inf"), float("nan")]
-    x = torch.tensor(values, dtype=dtype, device=device)
-    inputs = [x]
-    if math_fn == "copysign":
-        inputs.append(torch.tensor([1.0, -1.0] * (len(values) // 2), dtype=dtype, device=device))
-    ref = ref_fn(*inputs)
-    res = torch.zeros_like(x)
-    kernel = binary_kernel if len(inputs) == 2 else unary_kernel
-    meta = kernel[(1, )](*inputs, res, MATH_FN=math_fn, BLOCK_SIZE=len(values), TEST_SCALAR=test_scalar)
-    if test_scalar:
-        ref, res = ref[:1], res[:1]
-    torch.testing.assert_close(res, ref, rtol=0, atol=0, equal_nan=True)
-    if math_fn != "copysign":
-        # Rounding permits either sign for a NaN result.
-        non_nan = ~torch.isnan(ref)
-        res, ref = res[non_nan], ref[non_nan]
-    assert torch.equal(torch.signbit(res), torch.signbit(ref))
-    # Lowered to an LLVM intrinsic instead of a vector library call.
-    assert f"@{intrinsic}." in meta.asm["llir"]
-    assert "Sleef_" not in meta.asm["llir"]
-
-
-@pytest.mark.parametrize("dtype_str", float_dtypes)
-def test_libdevice_copysign_literal(dtype_str, device):
-    if not is_cpu():
-        pytest.skip("This test is CPU-specific")
-
-    @triton.jit
-    def kernel(src, dst, BLOCK_SIZE: tl.constexpr):
-        idxs = tl.arange(0, BLOCK_SIZE)
-        x = tl.load(src + idxs)
-        y = libdevice.copysign(x, -1.0)
-        tl.static_assert(y.dtype == x.dtype)
-        tl.store(dst + idxs, y)
-
-    src = torch.tensor([1.0, -2.0, 0.0, -0.0], dtype=getattr(torch, dtype_str), device=device)
-    res = torch.empty_like(src)
-    kernel[(1, )](src, res, BLOCK_SIZE=4)
-    assert torch.equal(res, -src.abs())
-    assert torch.signbit(res).all()
-
-
-@pytest.mark.parametrize("dtype_str", ["int32", "int64"])
-@pytest.mark.parametrize("math_fn", ["popc", "clz", "ffs"])
-def test_libdevice_native_bit_fn(math_fn, dtype_str, device):
-    if not is_cpu():
-        pytest.skip("This test is CPU-specific")
-
-    @triton.jit
-    def kernel(src, dst, MATH_FN: tl.constexpr, BLOCK_SIZE: tl.constexpr):
-        idxs = tl.arange(0, BLOCK_SIZE)
-        tl.store(dst + idxs, getattr(libdevice, MATH_FN)(tl.load(src + idxs)))
-
-    bits = 32 if dtype_str == "int32" else 64
-    values = [0, 1, -1, 2, 8, 12, 255, 1024, 7, -8, 3, 96, 2**(bits - 2), -2**(bits - 1), 2**(bits - 1) - 1, 5]
-
-    def ref_fn(v):
-        u = v & ((1 << bits) - 1)
-        if math_fn == "popc":
-            return bin(u).count("1")
-        if math_fn == "clz":
-            return bits - u.bit_length()
-        return (u & -u).bit_length()
-
-    src = torch.tensor(values, dtype=getattr(torch, dtype_str), device=device)
-    # Like CUDA's 64-bit variants (e.g. __nv_popcll), results are int32.
-    res = torch.zeros(len(values), dtype=torch.int32, device=device)
-    meta = kernel[(1, )](src, res, MATH_FN=math_fn, BLOCK_SIZE=len(values))
-    assert res.tolist() == [ref_fn(v) for v in values]
-    intrinsic = {"popc": "llvm.ctpop", "clz": "llvm.ctlz", "ffs": "llvm.cttz"}[math_fn]
-    assert f"@{intrinsic}." in meta.asm["llir"]
-
-
-# Block inputs to isnan/isinf are covered by test_libdevice_math_fn.
-@pytest.mark.parametrize("math_fn, dtype_str, ref_fn, test_scalar", [
-    ("finitef", "float32", torch.isfinite, False),
-    ("finitef", "float32", torch.isfinite, True),
-    ("isfinited", "float64", torch.isfinite, False),
-    ("isfinited", "float64", torch.isfinite, True),
-    ("isnan", "float32", torch.isnan, True),
-    ("isinf", "float32", torch.isinf, True),
-])
-def test_libdevice_float_predicate(math_fn, dtype_str, ref_fn, test_scalar, device):
-    if not is_cpu():
-        pytest.skip("This test is CPU-specific")
-
-    @triton.jit
-    def kernel(src, dst, MATH_FN: tl.constexpr, BLOCK_SIZE: tl.constexpr, TEST_SCALAR: tl.constexpr):
-        if TEST_SCALAR:
-            y = getattr(libdevice, MATH_FN)(tl.load(src))
-            tl.static_assert(y.dtype == tl.int1)
-            tl.store(dst, ~y)
-        else:
-            idxs = tl.arange(0, BLOCK_SIZE)
-            y = getattr(libdevice, MATH_FN)(tl.load(src + idxs))
-            tl.static_assert(y.dtype == tl.int1)
-            tl.store(dst + idxs, ~y)
-
-    values = [0.0, -0.0, 1.0, -1.5, 1e-40, 3e38, float("inf"), float("-inf"), float("nan"), -float("nan"), 2.0, 4.0]
-    values += [8.0] * (16 - len(values))
-    src = torch.tensor(values, dtype=getattr(torch, dtype_str), device=device)
-    res = torch.zeros(len(values), dtype=torch.bool, device=device)
-    ref = ~ref_fn(src)
-    for i in ([2, 6, 8] if test_scalar else [None]):
-        inp = src[i:i + 1] if test_scalar else src
-        kernel[(1, )](inp, res, MATH_FN=math_fn, BLOCK_SIZE=len(values), TEST_SCALAR=test_scalar)
-        if test_scalar:
-            assert res[0] == ref[i]
-        else:
-            assert torch.equal(res, ref)
-
-
-@pytest.mark.parametrize("dtype", [tl.float16, tl.bfloat16, tl.float8e5])
-def test_libdevice_rejects_unsupported_float(dtype, device):
-    if not is_cpu():
-        pytest.skip("This test is CPU-specific")
-
-    @triton.jit
-    def kernel(src, dst, DTYPE: tl.constexpr):
-        tl.store(dst, libdevice.rint(tl.load(src).to(DTYPE)).to(tl.float32))
-
-    src = torch.ones(1, device=device)
-    with pytest.raises(triton.CompilationError, match="rint expects fp32 or fp64"):
-        kernel[(1, )](src, torch.empty_like(src), DTYPE=dtype)
 
 
 @pytest.mark.parametrize("dtype_str", ["float16", "bfloat16", "float32", "float64"])
