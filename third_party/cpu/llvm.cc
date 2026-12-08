@@ -115,8 +115,7 @@ std::map<std::string, bool> getCPUFeatures() {
                      [](const auto &feature) { return feature.second; }))
       result["neon"] = true;
     // Only query the OS when LLVM has not already reported BF16.
-    auto bf16 = result.find("bf16");
-    if ((bf16 == result.end() || !bf16->second) && arm::osSupportsBF16())
+    if (!result.count("bf16") && arm::osSupportsBF16())
       result["bf16"] = true;
   }
 

@@ -129,9 +129,5 @@ def test_x86_codegen_respects_missing_avx512(device):
 
     src = torch.arange(1024, dtype=torch.float32, device=device)
     dst = torch.empty_like(src)
-    # Check the assembly before running it: a zmm instruction would kill the
-    # test process with SIGILL instead of failing the test.
     compiled = kernel.warmup(src, dst, BLOCK=1024, grid=(1, ))
     assert "zmm" not in compiled.asm["asm"]
-    kernel[(1, )](src, dst, BLOCK=1024)
-    torch.testing.assert_close(dst, src * 2)

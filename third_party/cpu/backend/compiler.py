@@ -139,6 +139,9 @@ class CPUBackend(BaseBackend):
     def has_cpu_feature(self, feature: str) -> bool:
         return self.cpu_features.get(feature, False)
 
+    def get_enabled_cpu_features(self) -> set[str]:
+        return {feature for feature, enabled in self.cpu_features.items() if enabled}
+
     def parse_options(self, opts) -> Any:
         args = {k: opts[k] for k in CPUOptions.__dataclass_fields__.keys() if k in opts}
         args["enable_fp_fusion"] = knobs.language.fp_fusion_enabled(args.get("enable_fp_fusion"))
@@ -218,8 +221,7 @@ class CPUBackend(BaseBackend):
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
         else:
-            cpu.passes.ttcpuir.add_convert_dot_to_nanokernel(
-                pm, ",".join(("+" if enabled else "-") + feature for feature, enabled in self.cpu_features.items()))
+            cpu.passes.ttcpuir.add_convert_dot_to_nanokernel(pm, ",".join(self.get_enabled_cpu_features()))
         convert_bf16_dot_product = ((self.cpu_arch == "aarch64" or self.cpu_arch == "armv8")
                                     and self.has_cpu_feature('fp-armv8') and self.has_cpu_feature('neon'))
         if convert_bf16_dot_product:
@@ -287,7 +289,7 @@ class CPUBackend(BaseBackend):
             VecLib.libsleef: {"neon", "sve", "sve2", "sse", "avx"},
             VecLib.libmvec: {"avx512f"},
         }
-        enabled_features = {feature for feature, enabled in self.cpu_features.items() if enabled}
+        enabled_features = self.get_enabled_cpu_features()
         if (vec_lib := options.get_vec_lib()) and vec_lib_requirements[vec_lib] & enabled_features:
             cpu.passes.ttcpuir.add_math_to_vec_lib(pm, vec_lib, enabled_features)
             # Scalable SLEEF calls introduce loops after the earlier SCF lowering.
