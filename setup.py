@@ -565,11 +565,29 @@ def get_git_branch():
         return ""
 
 
+VERSION_TAG_RE = re.compile(r"^v?\d+\.\d+(\.\d+)?((a|b|rc)\d+)?$")
+
+
+def is_git_release_tag() -> bool:
+    """Return True when HEAD is exactly at a version-like tag."""
+    try:
+        tag = subprocess.check_output(
+            ['git', 'describe', '--tags', '--exact-match'],
+            stderr=subprocess.DEVNULL,
+        ).strip().decode('utf-8')
+    except subprocess.CalledProcessError:
+        return False
+    return VERSION_TAG_RE.match(tag) is not None
+
+
 def get_git_version_suffix():
     if not is_git_repo():
         return ""  # Not a git checkout
     branch = get_git_branch()
     if branch.startswith("release"):
+        return ""
+    elif is_git_release_tag():
+        # HEAD is exactly at a release tag: this is the release source
         return ""
     else:
         return get_git_commit_hash()
