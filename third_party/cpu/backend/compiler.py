@@ -128,15 +128,19 @@ class CPUBackend(BaseBackend):
         self.cpu_arch = cpu.llvm.get_cpu_triple().split("-")[0]
         self.cpu_name = cpu.llvm.get_cpu_name()
         self.cpu_features = cpu.llvm.get_cpu_features()
-        if 'amx-tile' in self.cpu_features:
+        if self.has_cpu_feature('amx-tile'):
             if not cpu.enable_amx():
                 import warnings
                 warnings.warn("Warning! Couldn't enable AMX for the process. AMX optimizations are disabled.")
-                self.cpu_features.discard('amx-tile')
-                self.cpu_features.discard('amx-int8')
-                self.cpu_features.discard('amx-fp16')
-                self.cpu_features.discard('amx-bf16')
-                self.cpu_features.discard('amx-fp8')
+                for feature in ('amx-tile', 'amx-int8', 'amx-fp16', 'amx-bf16', 'amx-fp8'):
+                    if feature in self.cpu_features:
+                        self.cpu_features[feature] = False
+
+    def has_cpu_feature(self, feature: str) -> bool:
+        return self.cpu_features.get(feature, False)
+
+    def get_enabled_cpu_features(self) -> set[str]:
+        return {feature for feature, enabled in self.cpu_features.items() if enabled}
 
     def parse_options(self, opts) -> Any:
         args = {k: opts[k] for k in CPUOptions.__dataclass_fields__.keys() if k in opts}
@@ -217,33 +221,34 @@ class CPUBackend(BaseBackend):
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
         else:
-            cpu.passes.ttcpuir.add_convert_dot_to_nanokernel(pm, ",".join(self.cpu_features))
+            cpu.passes.ttcpuir.add_convert_dot_to_nanokernel(pm, ",".join(self.get_enabled_cpu_features()))
         convert_bf16_dot_product = ((self.cpu_arch == "aarch64" or self.cpu_arch == "armv8")
-                                    and 'fp-armv8' in self.cpu_features and 'neon' in self.cpu_features)
+                                    and self.has_cpu_feature('fp-armv8') and self.has_cpu_feature('neon'))
         if convert_bf16_dot_product:
             use_horizontal_sum = os.getenv("TRITON_CPU_DOT_PROD_HORIZ_SUM", "1") == "1"
             cpu.passes.ttcpuir.add_convert_dot_product(pm, use_horizontal_sum)
-        if 'amx-tile' in self.cpu_features:
-            amx_int8 = 'amx-int8' in self.cpu_features
-            # amx_fp16 = 'amx-fp16' in self.cpu_features
+        if self.has_cpu_feature('amx-tile'):
+            amx_int8 = self.has_cpu_feature('amx-int8')
+            # amx_fp16 = self.has_cpu_feature('amx-fp16')
             # FP16 support is not in AMX dialect yet
             amx_fp16 = False
-            amx_bf16 = 'amx-bf16' in self.cpu_features
+            amx_bf16 = self.has_cpu_feature('amx-bf16')
             cpu.passes.ttcpuir.add_convert_dot_to_amx(pm, amx_int8, amx_fp16, amx_bf16)
-        if 'avx512f' in self.cpu_features:
+        if self.has_cpu_feature('avx512f'):
             cpu.passes.ttcpuir.add_convert_dot_to_fma(pm)
         cpu.passes.ttcpuir.add_convert_dot_generic(pm)
-        if self.cpu_arch in ("aarch64", "arm64") and {"neon", "bf16"} <= self.cpu_features:
+        if self.cpu_arch in ("aarch64", "arm64") and self.has_cpu_feature("neon") and self.has_cpu_feature("bf16"):
             # Normalize eligible contracts to MMT and lower them to BFMMLA.
             cpu.passes.ttcpuir.add_convert_vector_contract_to_arm_neon_bfmmla(pm)
-        promote_bf16_to_fp32 = self.cpu_arch == "x86_64" and "avx512bf16" not in self.cpu_features
+        promote_bf16_to_fp32 = self.cpu_arch == "x86_64" and not self.has_cpu_feature("avx512bf16")
         # Always legalize mixed-precision matmuls left by specialized passes.
         convert_mixed_precision_matmul = True
         # We don't have math lib functions for FP8, FP16, BF16. Promote such operations to FP32.
         promote_lib_math_to_fp32 = True
         cpu.passes.ttcpuir.add_convert_unsupported_ops(pm, promote_bf16_to_fp32, convert_mixed_precision_matmul,
                                                        promote_lib_math_to_fp32)
-        decompose_bf16_conv = self.cpu_arch == "x86_64" and "avx512bf16" not in self.cpu_features and "avxneconvert" not in self.cpu_features
+        decompose_bf16_conv = self.cpu_arch == "x86_64" and not self.has_cpu_feature(
+            "avx512bf16") and not self.has_cpu_feature("avxneconvert")
         decompose_fp8_conv = True
         cpu.passes.ttcpuir.add_decompose_fp_conversions(pm, decompose_bf16_conv, decompose_fp8_conv)
         passes.common.add_cse(pm)
@@ -266,7 +271,7 @@ class CPUBackend(BaseBackend):
             cpu.passes.ttcpuir.add_ukernels_to_onednn_llvmir(pm)
         if options.get_ukernels() == Ukernels.XSMM:
             cpu.passes.ttcpuir.add_ukernels_to_xsmm_llvmir(pm)
-        if {"sve", "sve2"} & self.cpu_features:
+        if self.has_cpu_feature("sve") or self.has_cpu_feature("sve2"):
             cpu.passes.ttcpuir.add_lower_sve(pm)
         cpu.passes.ttcpuir.add_lower_vector_multi_dim(pm)
         cpu.passes.ttcpuir.add_expand_strided_metadata(pm)
@@ -284,8 +289,9 @@ class CPUBackend(BaseBackend):
             VecLib.libsleef: {"neon", "sve", "sve2", "sse", "avx"},
             VecLib.libmvec: {"avx512f"},
         }
-        if (vec_lib := options.get_vec_lib()) and vec_lib_requirements[vec_lib] & self.cpu_features:
-            cpu.passes.ttcpuir.add_math_to_vec_lib(pm, vec_lib, self.cpu_features)
+        enabled_features = self.get_enabled_cpu_features()
+        if (vec_lib := options.get_vec_lib()) and vec_lib_requirements[vec_lib] & enabled_features:
+            cpu.passes.ttcpuir.add_math_to_vec_lib(pm, vec_lib, enabled_features)
             # Scalable SLEEF calls introduce loops after the earlier SCF lowering.
             passes.convert.add_scf_to_cf(pm)
 

@@ -17,13 +17,14 @@ def get_native_vector_size_in_bits():
     Assuming x86 always uses "auto dispatch" with 512-bit vectors for Sleef.
     """
     cpu_features = cpu.llvm.get_cpu_features()
-    if "neon" in cpu_features:
+    if cpu_features.get("neon", False):
         return 128
     return 512
 
 
 def has_sve():
-    return bool({"sve", "sve2"} & cpu.llvm.get_cpu_features())
+    cpu_features = cpu.llvm.get_cpu_features()
+    return cpu_features.get("sve", False) or cpu_features.get("sve2", False)
 
 
 def is_interpreter():
