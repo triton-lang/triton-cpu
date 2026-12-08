@@ -30,7 +30,6 @@
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/string.h>
 
-#include <algorithm>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -111,8 +110,7 @@ std::map<std::string, bool> getCPUFeatures() {
 
   if (isAArch64()) {
     // Apply this before BF16 so an empty LLVM result still gets mandatory NEON.
-    if (std::none_of(result.begin(), result.end(),
-                     [](const auto &feature) { return feature.second; }))
+    if (result.empty())
       result["neon"] = true;
     // Only query the OS when LLVM has not already reported BF16.
     if (!result.count("bf16") && arm::osSupportsBF16())
