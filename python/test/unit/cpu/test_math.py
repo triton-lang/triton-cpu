@@ -36,6 +36,7 @@ def is_cpu():
 
 
 float_dtypes = ['float32', 'float64']
+int_dtypes = ['int32', 'int64']
 lib_prefix = {
     "libsleef": "Sleef",
     "libmvec": "_ZGV",
@@ -120,12 +121,19 @@ def bit_fn_ref(math_fn, x):
     [(vec_lib, size, test_scalar)
      for vec_lib, size in chain(product(["libsleef", "libmvec"], vec_sizes), product([None], scalar_sizes))
      for test_scalar in ([False, True] if size == 1 else [False])])
-@pytest.mark.parametrize("dtype_str", float_dtypes)
-@pytest.mark.parametrize("math_fn", [
-    "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil", "clz", "copysign", "cos", "cosh", "erf", "exp",
-    "exp2", "expm1", "ffs", "finitef", "floor", "fmod", "isfinited", "isnan", "isinf", "log", "log1p", "log2", "log10",
-    "nearbyint", "popc", "pow", "rint", "round", "rsqrt", "signbit", "sin", "sinh", "sqrt", "tan", "tanh", "trunc"
-])
+@pytest.mark.parametrize(
+    "dtype_str, math_fn",
+    list(
+        chain(
+            product(float_dtypes, [
+                "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil", "copysign", "cos", "cosh", "erf",
+                "exp", "exp2", "expm1", "floor", "fmod", "isnan", "isinf", "log", "log1p", "log2", "log10", "nearbyint",
+                "pow", "rint", "round", "rsqrt", "signbit", "sin", "sinh", "sqrt", "tan", "tanh", "trunc"
+            ]),
+            product(["float32"], ["finitef"]),
+            product(["float64"], ["isfinited"]),
+            product(int_dtypes, ["clz", "ffs", "popc"]),
+        )))
 def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, device):
     if not is_cpu():
         pytest.skip("This test is CPU-specific")
@@ -134,8 +142,6 @@ def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, devic
     if math_fn in {"ceil", "fmod", "pow"}:
         if vec_lib != "libsleef":
             pytest.skip("extern_elementwise only supports libsleef")
-    if (math_fn, dtype_str) in {("finitef", "float64"), ("isfinited", "float32")}:
-        pytest.skip(f"{math_fn} is defined for a single type")
 
     @triton.jit
     def unary_kernel(src, dst, MATH_FN: tl.constexpr, BLOCK_SIZE: tl.constexpr, TEST_SCALAR: tl.constexpr):
@@ -159,17 +165,18 @@ def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, devic
 
     signature = inspect.signature(getattr(libdevice, math_fn))
     num_params = len(signature.parameters)
-    inputs = [torch.rand((size, ), dtype=getattr(torch, dtype_str), device=device) for _ in range(num_params)]
+    dtype = getattr(torch, dtype_str)
+    if dtype.is_floating_point:
+        inputs = [torch.rand((size, ), dtype=dtype, device=device) for _ in range(num_params)]
+    else:
+        info = torch.iinfo(dtype)
+        inputs = [torch.randint(info.min, info.max, (size, ), dtype=dtype, device=device) for _ in range(num_params)]
     # Customize inputs
     if math_fn == "acosh":
         inputs[0] = inputs[0].abs() + 1
     if math_fn in {"clz", "ffs", "popc"}:
-        int_dtype = torch.int32 if dtype_str == "float32" else torch.int64
-        info = torch.iinfo(int_dtype)
-        src = torch.randint(info.min, info.max, (size, ), dtype=int_dtype, device=device)
-        special = torch.tensor([0, -1, info.min, info.max], dtype=int_dtype, device=device)
-        src[:min(size, len(special))] = special[:size]
-        inputs[0] = src
+        special = torch.tensor([0, -1, info.min, info.max], dtype=dtype, device=device)
+        inputs[0][:min(size, len(special))] = special[:size]
     if math_fn in {"nearbyint", "rint", "round"}:
         # Multiples of 0.5 include halfway cases, which tell the rounding modes apart.
         inputs[0] = torch.round(inputs[0] * 20 - 10) / 2
