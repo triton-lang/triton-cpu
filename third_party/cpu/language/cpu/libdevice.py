@@ -157,12 +157,63 @@ def fmod(arg0, arg1, _semantic=None):
         }, is_pure=True, _semantic=_semantic)
 
 
+@core.extern
+def rint(arg0, _semantic=None):
+    return core.tensor(_cpu.ir.create_roundeven(_semantic.builder, arg0.handle), arg0.type)
+
+
+@core.extern
+def nearbyint(arg0, _semantic=None):
+    # Triton kernels always run in the default round-to-nearest-even mode.
+    return core.tensor(_cpu.ir.create_roundeven(_semantic.builder, arg0.handle), arg0.type)
+
+
+@core.extern
+def round(arg0, _semantic=None):
+    return core.tensor(_cpu.ir.create_round(_semantic.builder, arg0.handle), arg0.type)
+
+
+@core.extern
+def copysign(arg0, arg1, _semantic=None):
+    return core.tensor(_cpu.ir.create_copysign(_semantic.builder, arg0.handle, arg1.handle), arg0.type)
+
+
+# Bit-counting functions return int32 for both 32-bit and 64-bit inputs, like
+# CUDA's __nv_popc/__nv_popcll and friends.
+@core.extern
+def popc(arg0, _semantic=None):
+    res = core.tensor(_cpu.ir.create_ctpop(_semantic.builder, arg0.handle), arg0.type)
+    return _semantic.cast(res, tl.int32)
+
+
+@core.extern
+def clz(arg0, _semantic=None):
+    res = core.tensor(_cpu.ir.create_ctlz(_semantic.builder, arg0.handle), arg0.type)
+    return _semantic.cast(res, tl.int32)
+
+
+@core.extern
+def _cttz(arg0, _semantic=None):
+    return core.tensor(_cpu.ir.create_cttz(_semantic.builder, arg0.handle), arg0.type)
+
+
+@jit
+def _ffs(arg0):
+    # Position of the least significant set bit, counting from 1; 0 if no bit is set.
+    return tl.where(arg0 == 0, 0, _cttz(arg0) + 1).to(tl.int32)
+
+
+@builtin
+def ffs(arg0, _semantic=None, _generator=None):
+    return _generator.call_JitFunction(_ffs, (arg0, ), kwargs={})
+
+
 @jit
 def _const(v, dtype):
     """
-    Create a tensor with a single value of type :dtype.
+    Create a scalar with value :v of type :dtype.
     """
-    return tl.full((1, ), v, dtype)
+    return tl.full((), v, dtype)
 
 
 @jit
@@ -186,6 +237,8 @@ def _is_special_float(arg0, uint_dtype, kind: tl.constexpr):
         return exp_is_all_ones & (shifted_mantissa != zero)
     elif kind == "inf":
         return exp_is_all_ones & (shifted_mantissa == zero)
+    elif kind == "finite":
+        return ~exp_is_all_ones
     else:
         raise ValueError(f"Unexpected kind {kind}")
 
@@ -206,6 +259,24 @@ def isinf(arg0, _semantic=None, _generator=None):
     bitwidth = arg0.dtype.primitive_bitwidth
     uint_dtype = tl.core.get_int_dtype(bitwidth, signed=False)
     return _generator.call_JitFunction(_is_special_float, (arg0, uint_dtype, "inf"), kwargs={})
+
+
+@builtin
+def finitef(arg0, _semantic=None, _generator=None):
+    if not arg0.dtype.is_floating():
+        raise ValueError("finitef expects a floating point type")
+    bitwidth = arg0.dtype.primitive_bitwidth
+    uint_dtype = tl.core.get_int_dtype(bitwidth, signed=False)
+    return _generator.call_JitFunction(_is_special_float, (arg0, uint_dtype, "finite"), kwargs={})
+
+
+@builtin
+def isfinited(arg0, _semantic=None, _generator=None):
+    if not arg0.dtype.is_floating():
+        raise ValueError("isfinited expects a floating point type")
+    bitwidth = arg0.dtype.primitive_bitwidth
+    uint_dtype = tl.core.get_int_dtype(bitwidth, signed=False)
+    return _generator.call_JitFunction(_is_special_float, (arg0, uint_dtype, "finite"), kwargs={})
 
 
 @jit
