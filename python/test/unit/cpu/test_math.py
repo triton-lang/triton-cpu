@@ -1,4 +1,5 @@
 import inspect
+import math
 import os
 import re
 import pytest
@@ -233,7 +234,49 @@ def test_libdevice_math_fn(vec_lib, dtype_str, math_fn, size, test_scalar, devic
         assert meta.asm["asm"].count(lib_prefix[vec_lib]) == 0
 
 
-@pytest.mark.parametrize("dtype_str", ["float16", "bfloat16", "float32", "float64"])
+# Libdevice functions that lower to an MLIR op accept Python literals, like
+# extern_elementwise ones do.
+@pytest.mark.parametrize("keyword", [False, True])
+@pytest.mark.parametrize("math_fn, x, ref", [("sin", 0.5, math.sin(0.5)), ("popc", 12, 2)])
+def test_libdevice_math_fn_literal(math_fn, x, ref, keyword, device):
+    if not is_cpu():
+        pytest.skip("This test is CPU-specific")
+
+    @triton.jit
+    def kernel(dst, MATH_FN: tl.constexpr, X: tl.constexpr, KEYWORD: tl.constexpr):
+        if KEYWORD:
+            tl.store(dst, getattr(libdevice, MATH_FN)(arg0=X))
+        else:
+            tl.store(dst, getattr(libdevice, MATH_FN)(X))
+
+    res = torch.zeros(1, dtype=torch.float32 if isinstance(x, float) else torch.int32, device=device)
+    kernel[(1, )](res, MATH_FN=math_fn, X=x, KEYWORD=keyword)
+    assert res.item() == pytest.approx(ref)
+
+
+# Libdevice functions that lower to an MLIR op only accept fp32/fp64 (int32/int64
+# for bit counting), like the CUDA and HIP libdevice.
+@pytest.mark.parametrize("keyword", [False, True])
+@pytest.mark.parametrize("math_fn, dtype_str", [("sin", "float16"), ("sin", "bfloat16"), ("sin", "int32"),
+                                                ("popc", "int16"), ("popc", "float32")])
+def test_libdevice_math_fn_unsupported_dtype(math_fn, dtype_str, keyword, device):
+    if not is_cpu():
+        pytest.skip("This test is CPU-specific")
+
+    @triton.jit
+    def kernel(src, dst, MATH_FN: tl.constexpr, KEYWORD: tl.constexpr):
+        x = tl.load(src)
+        if KEYWORD:
+            tl.store(dst, getattr(libdevice, MATH_FN)(arg0=x))
+        else:
+            tl.store(dst, getattr(libdevice, MATH_FN)(x))
+
+    src = torch.ones(1, dtype=getattr(torch, dtype_str), device=device)
+    with pytest.raises(triton.CompilationError, match="Expected dtype"):
+        kernel[(1, )](src, torch.empty_like(src), MATH_FN=math_fn, KEYWORD=keyword)
+
+
+@pytest.mark.parametrize("dtype_str", float_dtypes)
 @pytest.mark.parametrize("size", [4, 16, 64, 256])
 @pytest.mark.parametrize("math_fn, ulp_suffix", [("sin", "_u10"), ("sqrt", "_u05"), ("floor", "_")])
 def test_sleef_sve_vscale_reshaped_math(dtype_str, size, math_fn, ulp_suffix, device):
@@ -255,7 +298,6 @@ def test_sleef_sve_vscale_reshaped_math(dtype_str, size, math_fn, ulp_suffix, de
     ref = getattr(src, math_fn)()
     torch.testing.assert_close(res, ref)
 
-    # Half and bfloat16 math is promoted before calling the SVE library.
     is_double = dtype_str == "float64"
     lanes, llvm_dtype, precision = (2, "double", "dx") if is_double else (4, "float", "fx")
     llir = meta.asm["llir"]
