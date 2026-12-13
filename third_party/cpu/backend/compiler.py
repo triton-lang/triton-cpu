@@ -125,9 +125,12 @@ class CPUBackend(BaseBackend):
     def __init__(self, target: tuple) -> None:
         super().__init__(target)
         self.binary_ext = "so"
-        self.cpu_arch = cpu.llvm.get_cpu_triple().split("-")[0]
+        self.cpu_triple = cpu.llvm.get_cpu_triple()
+        self.cpu_arch = self.cpu_triple.split("-")[0]
         self.cpu_name = cpu.llvm.get_cpu_name()
         self.cpu_features = cpu.llvm.get_cpu_features()
+        # LLVM uses the unmodified feature map, including explicit disables.
+        self._llvm_cpu_features = tuple(sorted(self.cpu_features.items()))
         if self.has_cpu_feature('amx-tile'):
             if not cpu.enable_amx():
                 import warnings
@@ -361,8 +364,6 @@ class CPUBackend(BaseBackend):
 
     @functools.lru_cache()
     def hash(self):
-        # TODO: Get more detailed CPU info like raw brand name with supported ISAs.
-        # Right now it would only return a simple string like "x86_64" or "aarch64".
-        import platform
-
-        return f"{platform.machine()}"
+        # Process AMX permission also determines whether Triton lowers to AMX.
+        key = (self.cpu_triple, self.cpu_name, self._llvm_cpu_features, self.has_cpu_feature("amx-tile"))
+        return hashlib.sha256(repr(key).encode("utf-8")).hexdigest()
