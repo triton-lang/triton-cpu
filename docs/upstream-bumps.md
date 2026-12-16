@@ -10,7 +10,7 @@ history.
 The canonical outcome of an upstream bump shall be an atomic merge commit linked
 to an approved PR. Recent bumps (such as
 [#340](https://github.com/triton-lang/triton-cpu/pull/340)) have been prepared
-according to the following process: 
+according to the following process:
 
 1.  Determine upstream commit to merge (e.g. `abcd0000`), and create a branch
     `bump-triton-abcd0000` based on current `main`.
