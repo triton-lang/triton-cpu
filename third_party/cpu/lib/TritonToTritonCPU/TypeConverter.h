@@ -1,6 +1,7 @@
 #ifndef TRITON_CONVERSION_TRITON_TO_TRITONCPU_TYPECONVERTER_H
 #define TRITON_CONVERSION_TRITON_TO_TRITONCPU_TYPECONVERTER_H
 
+#include "mlir/Transforms/DialectConversion.h"
 #include "triton/Conversion/MLIRTypes.h"
 #include "triton/Dialect/Triton/IR/Types.h"
 

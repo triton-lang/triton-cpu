@@ -158,11 +158,19 @@ def test_pointer_error(device: str):
 def test_hook_refcount(device: str):
     result = object()
 
-    def hook(_metadata):
-        return result
+    # The launcher calls the hook chain itself. HookChain discards the return
+    # values of its hooks, so return a value from the chain to check that the
+    # launcher releases it.
+    class ReturningHookChain(triton.knobs.HookChain):
 
-    triton.knobs.runtime.launch_enter_hook = hook
-    triton.knobs.runtime.launch_exit_hook = hook
+        def __call__(self, *args, **kwargs):
+            super().__call__(*args, **kwargs)
+            return result
+
+    for name in ("launch_enter_hook", "launch_exit_hook"):
+        chain = ReturningHookChain()
+        chain.add(lambda _metadata: None)
+        setattr(triton.knobs.runtime, name, chain)
     kernel_noop[(1, )](num_warps=1, num_cpu_threads=1)
     initial_refcount = sys.getrefcount(result)
     for _ in range(10):
