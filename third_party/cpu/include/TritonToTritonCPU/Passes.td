@@ -35,6 +35,7 @@ def ConvertElementwiseOps : Pass<"triton-cpu-convert-elementwise-ops", "mlir::Mo
     let constructor = "mlir::triton::cpu::createConvertElementwiseOps()";
 
     let dependentDialects = ["mlir::arith::ArithDialect",
+                             "mlir::LLVM::LLVMDialect",
                              "mlir::memref::MemRefDialect",
                              "mlir::vector::VectorDialect",
                              "mlir::triton::TritonDialect",

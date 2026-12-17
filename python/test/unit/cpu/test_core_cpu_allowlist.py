@@ -40,6 +40,8 @@ CPU_TEST_CORE_ALLOWLIST = frozenset([
     "test_cat_shape_mismatch",
     "test_clamp",
     "test_clamp_symmetric",
+    "test_clmul",
+    "test_clmul_edge_cases",
     "test_compare_op",
     "test_const",
     "test_constexpr",

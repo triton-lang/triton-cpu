@@ -8,6 +8,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Index/IR/IndexDialect.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -42,6 +43,7 @@ public:
     addLegalDialect<TritonDialect>();
     addLegalDialect<TritonCPUDialect>();
     addLegalOp<mlir::UnrealizedConversionCastOp>();
+    addLegalOp<LLVM::ClmulOp>();
 
     addDynamicallyLegalDialect<arith::ArithDialect>(
         [&](Operation *op) -> std::optional<bool> {
@@ -57,6 +59,7 @@ public:
     addIllegalOp<triton::PreciseDivFOp>();
     addIllegalOp<triton::PreciseSqrtOp>();
     addIllegalOp<triton::MulhiUIOp>();
+    addIllegalOp<triton::ClMulOp>();
     addIllegalOp<triton::ClampFOp>();
     addIllegalOp<triton::FpToFpOp>();
     addIllegalOp<triton::ExternElementwiseOp>();
@@ -95,6 +98,32 @@ struct MulhiUIOpConversion : public OpConversionPattern<triton::MulhiUIOp> {
     Value res =
         arith::MulUIExtendedOp::create(rewriter, loc, lhs, rhs).getHigh();
     rewriter.replaceOp(op, res);
+    return success();
+  }
+};
+
+struct ClMulOpConversion : public OpConversionPattern<triton::ClMulOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::ClMulOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    // There is no carry-less multiplication in arith or math, so use the LLVM
+    // intrinsic. LLVM dialect ops only accept scalars and 1-D vectors.
+    auto loc = op.getLoc();
+    Value lhs = adaptor.getX();
+    Value rhs = adaptor.getY();
+    auto vecTy = dyn_cast<VectorType>(lhs.getType());
+    if (!vecTy || vecTy.getRank() == 1) {
+      rewriter.replaceOpWithNewOp<LLVM::ClmulOp>(op, lhs, rhs);
+      return success();
+    }
+    auto flatTy =
+        VectorType::get({vecTy.getNumElements()}, vecTy.getElementType());
+    lhs = vector::ShapeCastOp::create(rewriter, loc, flatTy, lhs);
+    rhs = vector::ShapeCastOp::create(rewriter, loc, flatTy, rhs);
+    Value res = LLVM::ClmulOp::create(rewriter, loc, lhs, rhs);
+    rewriter.replaceOpWithNewOp<vector::ShapeCastOp>(op, vecTy, res);
     return success();
   }
 };
@@ -270,6 +299,7 @@ struct ConvertElementwiseOps
                                   triton::cpu::ExternElementwiseOp>>(
         typeConverter, context);
     patterns.add<MulhiUIOpConversion>(typeConverter, context);
+    patterns.add<ClMulOpConversion>(typeConverter, context);
     patterns.add<ClampFOpConversion>(typeConverter, context);
     patterns.add<FpToFpOpConversion>(typeConverter, context);
 
