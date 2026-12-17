@@ -1575,6 +1575,8 @@ def test_module_unload_uses_loading_driver(monkeypatch, fresh_knobs):
     compiled.module = None
     compiled.function = None
     compiled._run = None
+    compiled._init_lock = threading.RLock()
+    compiled._launcher = None
 
     monkeypatch.setattr(compiler, "_max_shared_mem", lambda device, driver_utils: 1024)
     monkeypatch.setattr(compiler.driver, "_active", loading_driver)

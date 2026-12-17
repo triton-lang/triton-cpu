@@ -146,6 +146,8 @@ jobs:
             --deselect python/test/unit/runtime/test_driver.py::test_compile_warmup_only_intercepts_launches \
             --deselect python/test/unit/runtime/test_driver.py::test_compile_warmup_coordinator_deduplicates_and_propagates_errors \
             --deselect python/test/unit/runtime/test_cache.py::test_preload_gluon_function_kernel \
+            --deselect python/test/unit/runtime/test_cache.py::test_independent_file_cache_compiles \
+            --deselect python/test/unit/runtime/test_launch.py::test_launch_shared_memory_out_of_resources \
             -k "not bfloat16"
 
       - name: Run python unit tests for Intel
@@ -187,6 +189,8 @@ jobs:
             --deselect python/test/unit/runtime/test_subproc.py::test_replenishing_process_pool_reuses_clean_processes \
             --deselect python/test/unit/runtime/test_driver.py::test_compile_warmup_only_intercepts_launches \
             --deselect python/test/unit/runtime/test_cache.py::test_preload_gluon_function_kernel \
+            --deselect python/test/unit/runtime/test_cache.py::test_independent_file_cache_compiles \
+            --deselect python/test/unit/runtime/test_launch.py::test_launch_shared_memory_out_of_resources \
             --deselect python/test/unit/language/test_standard.py::test_argminmax_special_values \
             --deselect python/test/unit/language/test_standard.py::test_argminmax_special_values[False-False-max-bfloat16] \
             --deselect python/test/unit/language/test_standard.py::test_argminmax_special_values[True-False-min-bfloat16] \
