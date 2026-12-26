@@ -44,6 +44,23 @@ def test_scalar_pointer_arith(device):
     assert ttcir.count("extract") == 0
 
 
+@pytest.mark.cpu
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64, torch.float32])
+def test_scalar_memory_masks(dtype, device):
+
+    @triton.jit
+    def kernel(src, dst, other):
+        pid = tl.program_id(0)
+        x = tl.load(src + pid, mask=pid + 1 < tl.num_programs(0), other=other)
+        tl.store(dst + pid, x, mask=pid != 0)
+
+    # All addresses are valid. The first store and last load must be skipped.
+    src = torch.tensor([4, 5, 6], dtype=dtype, device=device)
+    dst = torch.full_like(src, -1)
+    kernel[(3, )](src, dst, 10)
+    torch.testing.assert_close(dst, torch.tensor([-1, 5, 10], dtype=dtype, device=device))
+
+
 @pytest.mark.parametrize("size", [32, 128, 135])
 @pytest.mark.parametrize("tile_size", [16])
 def test_optimize_tile_mask(size, tile_size, device):
