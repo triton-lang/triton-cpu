@@ -70,11 +70,22 @@ struct LoadOpConversion : public OpConversionPattern<triton::LoadOp> {
   matchAndRewrite(triton::LoadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
-    Type ptrTy = LLVM::LLVMPointerType::get(getContext());
-    Value ptr = rewriter.getRemappedValue(op.getPtr());
     Type resTy = getTypeConverter()->convertType(op.getType());
-    rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, resTy, ptr, 0,
-                                              op.getIsVolatile());
+    auto load = [&]() -> Value {
+      return LLVM::LoadOp::create(rewriter, loc, resTy, adaptor.getPtr(), 0,
+                                  op.getIsVolatile());
+    };
+    if (!adaptor.getMask()) {
+      rewriter.replaceOp(op, load());
+      return success();
+    }
+
+    Value other = adaptor.getOther();
+    if (!other)
+      other = LLVM::UndefOp::create(rewriter, loc, resTy);
+    auto results = emitPredicated(rewriter, loc, adaptor.getMask(), {other},
+                                  [&] { return SmallVector<Value>{load()}; });
+    rewriter.replaceOp(op, results);
     return success();
   }
 };
@@ -86,9 +97,12 @@ struct StoreOpConversion : public OpConversionPattern<triton::StoreOp> {
   matchAndRewrite(triton::StoreOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
-    Value ptr = rewriter.getRemappedValue(op.getPtr());
-    Value val = rewriter.getRemappedValue(op.getValue());
-    rewriter.replaceOpWithNewOp<LLVM::StoreOp>(op, val, ptr);
+    emitPredicated(rewriter, loc, adaptor.getMask(), {}, [&] {
+      LLVM::StoreOp::create(rewriter, loc, adaptor.getValue(),
+                            adaptor.getPtr());
+      return SmallVector<Value>{};
+    });
+    rewriter.eraseOp(op);
     return success();
   }
 };
