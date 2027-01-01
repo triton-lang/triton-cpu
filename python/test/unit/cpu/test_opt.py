@@ -131,3 +131,28 @@ def test_x86_codegen_respects_missing_avx512(device):
     dst = torch.empty_like(src)
     compiled = kernel.warmup(src, dst, BLOCK=1024, grid=(1, ))
     assert "zmm" not in compiled.asm["asm"]
+
+
+@pytest.mark.skipif(not is_x86(), reason="Only x86 uses scalar loops without AVX-512")
+@pytest.mark.parametrize("avx512", [False, True])
+def test_indexed_access_without_avx512(avx512, device, monkeypatch, tmp_path):
+
+    @triton.jit
+    def kernel(src, dst, idx, n, BLOCK_SIZE: tl.constexpr):
+        offs = tl.arange(0, BLOCK_SIZE)
+        mask = offs < n
+        i = tl.load(idx + offs, mask=mask, other=0)
+        tl.store(dst + i, tl.load(src + i, mask=mask, other=0), mask=mask)
+
+    features = {**cpu.llvm.get_cpu_features(), "avx512f": avx512}
+    monkeypatch.setattr(cpu.llvm, "get_cpu_features", lambda: features)
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    src = torch.rand((50, ), dtype=torch.float32, device=device)
+    idx = torch.randperm(50, dtype=torch.int32, device=device)
+    res = torch.zeros_like(src)
+    meta = kernel[(1, )](src, res, idx, 50, BLOCK_SIZE=64)
+    assert (src == res).all()
+
+    ttcir = meta.asm["ttcir"]
+    assert ("vector.gather" in ttcir) == avx512
+    assert ("vector.scatter" in ttcir) == avx512

@@ -183,13 +183,15 @@ class CPUBackend(BaseBackend):
         pm.run(mod, "make_ttir")
         return mod
 
-    @staticmethod
-    def make_ttcir(mod, metadata, opt):
+    def make_ttcir(self, mod, metadata, opt):
         # TTIR -> TTCIR
         pm = ir.pass_manager(mod.context)
         pm.enable_debug()
-        cpu.passes.ttcpuir.add_scalarize(pm, True)
-        cpu.passes.ttcpuir.add_convert_memory_ops(pm, True, opt.assume_in_bounds)
+        # Without AVX-512, LLVM expands masked gathers on many CPUs into one branch per lane. Each branch carries the
+        # whole vector, so compile time grows at least quadratically with the vector size. Use scalar loops there.
+        use_gather_scatter = self.cpu_arch != "x86_64" or self.has_cpu_feature("avx512f")
+        cpu.passes.ttcpuir.add_scalarize(pm, use_gather_scatter)
+        cpu.passes.ttcpuir.add_convert_memory_ops(pm, use_gather_scatter, opt.assume_in_bounds)
         cpu.passes.ttcpuir.add_convert_ptr_ops(pm)
         cpu.passes.ttcpuir.add_convert_elementwise_ops(pm)
         cpu.passes.ttcpuir.add_convert_elem_manip_ops(pm)
